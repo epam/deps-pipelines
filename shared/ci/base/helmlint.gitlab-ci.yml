@@ -1,0 +1,15 @@
+# Explicitly moved to do not include in repos without deployments
+helmlint:
+  stage: tests
+  interruptible: true
+  extends:
+    - .k8s-defaults
+  script:
+    - helm lint .helm
+    - helm template $CI_PROJECT_NAME .helm --output-dir chart
+  artifacts:
+    paths:
+      - chart
+  rules:
+    - changes:
+      - .helm/**/*

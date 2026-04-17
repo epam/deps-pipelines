@@ -1,0 +1,7 @@
+include:
+  - local: shared/ci/base/*.gitlab-ci.yml
+  - local: shared/ci/deploy/jobs.gitlab-ci.yml
+  - template: Security/SAST.gitlab-ci.yml
+
+sast:
+  stage: tests

@@ -1,0 +1,249 @@
+scan-python-packages:
+  stage: tests
+  image: python:3.12-slim
+  tags:
+    - kubernetes
+  variables:
+    GIT_SUBMODULE_STRATEGY: recursive
+  before_script:
+    - apt-get update && apt-get install -y jq curl git
+    - pip install --upgrade pip pip-audit safety pip-review poetry
+  script:
+    - |
+      TOTAL_PACKAGES=0
+      TOTAL_OUTDATED=0
+      TOTAL_EOL=0
+      TOTAL_MAINTENANCE=0
+      TOTAL_SECURITY=0
+      
+      get_major() { echo "$1" | cut -d. -f1 | sed 's/[^0-9]//g'; }
+      get_minor() { echo "$1" | cut -d. -f2 | sed 's/[^0-9]//g'; }
+      
+      get_pypi_info() {
+        local pkg_name=$1
+        local current_version=$2
+        local pypi_data=$(curl -s "https://pypi.org/pypi/${pkg_name}/json" 2>/dev/null)
+        
+        if [ -z "$pypi_data" ] || [ "$pypi_data" = "null" ]; then
+          echo "N/A|N/A|Unknown"
+          return
+        fi
+        
+        local latest=$(echo "$pypi_data" | jq -r '.info.version // "N/A"')
+        local is_yanked=$(echo "$pypi_data" | jq -r ".releases[\"${current_version}\"][0].yanked // false" 2>/dev/null)
+        
+        local cur_major=$(get_major "$current_version")
+        local cur_minor=$(get_minor "$current_version")
+        local lat_major=$(get_major "$latest")
+        local lat_minor=$(get_minor "$latest")
+        
+        local branch="${cur_major}.${cur_minor}"
+        local release_status=""
+        
+        if [ "$is_yanked" = "true" ]; then
+          release_status="YANKED"
+        elif [ -z "$cur_major" ] || [ -z "$lat_major" ]; then
+          release_status="Unknown"
+        elif [ "$cur_major" -lt "$((lat_major - 1))" ] 2>/dev/null; then
+          release_status="EOL"
+        elif [ "$cur_major" -lt "$lat_major" ] 2>/dev/null; then
+          release_status="Maintenance"
+        elif [ "$cur_major" -eq "$lat_major" ] 2>/dev/null; then
+          if [ "$cur_minor" -lt "$lat_minor" ] 2>/dev/null; then
+            release_status="Maintenance"
+          else
+            release_status="Current"
+          fi
+        else
+          release_status="Current"
+        fi
+        
+        echo "$latest|$branch|$release_status"
+      }
+      
+      scan_requirements() {
+        local req_file=$1
+        local output_prefix=$2
+        
+        if [ ! -f "$req_file" ]; then
+          echo "Missing: $req_file"
+          return
+        fi
+        
+        local pkg_count=0
+        local outdated_count=0
+        local eol_count=0
+        local maint_count=0
+        local security_count=0
+        
+        echo ""
+        printf "%-30s %-12s %-12s %-10s %-15s %-12s\n" "PACKAGE" "INSTALLED" "LATEST" "BRANCH" "RELEASE STATUS" "UPDATE"
+        printf "%-30s %-12s %-12s %-10s %-15s %-12s\n" "------------------------------" "------------" "------------" "----------" "---------------" "------------"
+        
+        while IFS= read -r line || [ -n "$line" ]; do
+          [[ "$line" =~ ^#.*$ ]] && continue
+          [[ -z "$line" ]] && continue
+          
+          local pkg_name=$(echo "$line" | sed 's/[=<>!].*//' | tr -d ' ')
+          local current_version=$(echo "$line" | grep -oP '==\K[0-9][0-9.]*' || echo "")
+          
+          [ -z "$pkg_name" ] && continue
+          [ -z "$current_version" ] && continue
+          
+          PYPI_RESULT=$(get_pypi_info "$pkg_name" "$current_version")
+          LATEST=$(echo "$PYPI_RESULT" | cut -d'|' -f1)
+          BRANCH=$(echo "$PYPI_RESULT" | cut -d'|' -f2)
+          RELEASE_STATUS=$(echo "$PYPI_RESULT" | cut -d'|' -f3)
+          
+          if [ "$current_version" = "$LATEST" ] || [ "$LATEST" = "N/A" ]; then
+            UPDATE_STATUS="Up-to-date"
+          else
+            UPDATE_STATUS="Available"
+            outdated_count=$((outdated_count + 1))
+          fi
+          
+          case "$RELEASE_STATUS" in
+            "EOL") eol_count=$((eol_count + 1)) ;;
+            "Maintenance") maint_count=$((maint_count + 1)) ;;
+            "YANKED") security_count=$((security_count + 1)) ;;
+          esac
+          
+          pkg_count=$((pkg_count + 1))
+          printf "%-30s %-12s %-12s %-10s %-15s %-12s\n" "$pkg_name" "$current_version" "$LATEST" "$BRANCH" "$RELEASE_STATUS" "$UPDATE_STATUS"
+        done < "$req_file"
+        
+        echo ""
+        echo "  Packages: $pkg_count | Outdated: $outdated_count | Maintenance: $maint_count | EOL: $eol_count | Security: $security_count"
+        
+        TOTAL_PACKAGES=$((TOTAL_PACKAGES + pkg_count))
+        TOTAL_OUTDATED=$((TOTAL_OUTDATED + outdated_count))
+        TOTAL_EOL=$((TOTAL_EOL + eol_count))
+        TOTAL_MAINTENANCE=$((TOTAL_MAINTENANCE + maint_count))
+        TOTAL_SECURITY=$((TOTAL_SECURITY + security_count))
+        
+        pip-audit --requirement "$req_file" --format json --output "${output_prefix}-audit.json" 2>/dev/null || true
+      }
+      
+      echo ""
+      printf '%s\n' \
+        "######################################################################################################################" \
+        "###                                    DEPENDENCY SCAN REPORT                                                      ###" \
+        "######################################################################################################################"
+      
+      echo ""
+      printf '%s\n' \
+        "=====================================================================================================================" \
+        "=== MAIN REPOSITORY: src/requirements.txt ===" \
+        "====================================================================================================================="
+      scan_requirements "src/requirements.txt" "main"
+      
+      if [ -d "vendors" ]; then
+        echo ""
+        printf '%s\n' \
+          "=====================================================================================================================" \
+          "=== SUBMODULES ===" \
+          "====================================================================================================================="
+        for submodule_dir in vendors/*/; do
+          [ -d "$submodule_dir" ] || continue
+          submodule_name=$(basename "$submodule_dir")
+          
+          echo ""
+          echo "---------------------------------------------------------------------------------------------------------------------"
+          echo "--- Submodule: $submodule_name"
+          echo "---------------------------------------------------------------------------------------------------------------------"
+          found_req=false
+          
+          if [ -f "${submodule_dir}requirements.txt" ]; then
+            echo "  Source: ${submodule_dir}requirements.txt"
+            scan_requirements "${submodule_dir}requirements.txt" "vendor-${submodule_name}"
+            found_req=true
+          fi
+          
+          if [ -f "${submodule_dir}src/requirements.txt" ]; then
+            echo "  Source: ${submodule_dir}src/requirements.txt"
+            scan_requirements "${submodule_dir}src/requirements.txt" "vendor-${submodule_name}-src"
+            found_req=true
+          fi
+          
+          if [ -f "${submodule_dir}pyproject.toml" ]; then
+            echo "  Found: ${submodule_dir}pyproject.toml"
+            cd "$submodule_dir"
+            poetry export -f requirements.txt --without-hashes --output requirements-exported.txt 2>/dev/null || true
+            cd - > /dev/null
+            if [ -f "${submodule_dir}requirements-exported.txt" ]; then
+              echo "  Source: ${submodule_dir}requirements-exported.txt (exported from pyproject.toml)"
+              scan_requirements "${submodule_dir}requirements-exported.txt" "vendor-${submodule_name}-poetry"
+              found_req=true
+            fi
+          fi
+          
+          if [ -f "${submodule_dir}src/pyproject.toml" ]; then
+            echo "  Found: ${submodule_dir}src/pyproject.toml"
+            cd "${submodule_dir}src"
+            poetry export -f requirements.txt --without-hashes --output requirements-exported.txt 2>/dev/null || true
+            cd - > /dev/null
+            if [ -f "${submodule_dir}src/requirements-exported.txt" ]; then
+              echo "  Source: ${submodule_dir}src/requirements-exported.txt (exported from pyproject.toml)"
+              scan_requirements "${submodule_dir}src/requirements-exported.txt" "vendor-${submodule_name}-src-poetry"
+              found_req=true
+            fi
+          fi
+          
+          if [ "$found_req" = false ]; then
+            echo "  No requirements.txt or pyproject.toml found in this submodule."
+          fi
+        done
+      else
+        echo ""
+        echo "  No vendors directory found or submodules not initialized."
+        echo "  To initialize submodules, run: git submodule update --init --recursive"
+      fi
+      
+      echo ""
+      printf '%s\n' \
+        "######################################################################################################################" \
+        "###                                         TOTAL SUMMARY                                                          ###" \
+        "######################################################################################################################"
+      echo ""
+      echo "  Total packages scanned:    $TOTAL_PACKAGES"
+      echo ""
+      echo "  By Release Status:"
+      echo "    - Current Release:       $((TOTAL_PACKAGES - TOTAL_EOL - TOTAL_MAINTENANCE - TOTAL_SECURITY))"
+      echo "    - Maintenance:           $TOTAL_MAINTENANCE"
+      echo "    - EOL (End of Life):     $TOTAL_EOL"
+      echo "    - Yanked (Security):     $TOTAL_SECURITY"
+      echo ""
+      echo "  Updates available:         $TOTAL_OUTDATED"
+      echo ""
+      
+      printf '%s\n' \
+        "######################################################################################################################" \
+        "###                                       RECOMMENDATIONS                                                          ###" \
+        "######################################################################################################################"
+      echo ""
+      if [ "$TOTAL_SECURITY" -gt 0 ]; then
+        echo "  [!] CRITICAL: $TOTAL_SECURITY package(s) have yanked versions. Update immediately!"
+      fi
+      if [ "$TOTAL_EOL" -gt 0 ]; then
+        echo "  [!] WARNING: $TOTAL_EOL package(s) are on EOL branches. Consider upgrading."
+      fi
+      if [ "$TOTAL_MAINTENANCE" -gt 0 ]; then
+        echo "  [i] INFO: $TOTAL_MAINTENANCE package(s) are on Maintenance branches."
+      fi
+      if [ "$TOTAL_OUTDATED" -gt 0 ]; then
+        echo "  [i] INFO: $TOTAL_OUTDATED package(s) have updates available."
+      fi
+      if [ "$TOTAL_SECURITY" -eq 0 ] && [ "$TOTAL_EOL" -eq 0 ] && [ "$TOTAL_MAINTENANCE" -eq 0 ] && [ "$TOTAL_OUTDATED" -eq 0 ]; then
+        echo "  [OK] All packages are on Current Release and up-to-date."
+      fi
+      echo ""
+      echo "Scan completed successfully."
+  artifacts:
+    reports:
+      sast: "*-audit.json"
+    paths:
+      - "*-audit.json"
+      - "vendor-*.json"
+    expire_in: 30 days
+    when: always
+  allow_failure: true

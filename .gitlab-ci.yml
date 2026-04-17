@@ -1,0 +1,43 @@
+# GitLab CI config
+stages:
+  - lint
+  - tests
+
+variables:
+  DOCKER_HOST: tcp://localhost:2375/
+  DOCKER_DRIVER: overlay2
+  DOCKER_TLS_CERTDIR: ""
+
+tests:
+  stage: tests
+  extends:
+    - .defaults
+  script:
+    - make tests
+    - make tests-integration
+
+lint:
+  stage: lint
+  extends:
+    - .defaults
+  script:
+    - make mypy-check
+    - make lint
+    - make format-check
+
+.defaults:
+  services:
+    - name: docker:24.0.5-dind
+      entrypoint: ["env", "-u", "DOCKER_HOST"]
+      command: ["dockerd-entrypoint.sh"]
+  image: docker:24.0.5
+  tags:
+    - kubernetes
+  before_script:
+    - while ! nc -z localhost 2375 ; do sleep 1 ; done
+    - docker --version
+    - apk add --no-cache make git docker-compose openssh-client openssl-dev libffi-dev
+    - docker login $REGISTRY_URL -u $REGISTRY_USERNAME -p $REGISTRY_PASSWORD
+    - docker-compose build --compress --force-rm core
+  after_script:
+    - docker-compose down

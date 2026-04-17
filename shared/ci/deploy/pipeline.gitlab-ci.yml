@@ -1,0 +1,87 @@
+stages:
+  - push
+  - deploy
+  - rollback
+  - deploy:notification
+
+variables:
+  GIT_SUBMODULE_STRATEGY: recursive
+  DOCKER_DRIVER: overlay2
+  DOCKER_TLS_CERTDIR: ""
+  DOCKER_HOST: tcp://localhost:2375/
+
+push:
+  stage: push
+  interruptible: true
+  extends:
+    - .base
+    - .default-retry
+  variables:
+    SOURCE_VERSION: "ci"
+  script:
+    - make version=$SOURCE_VERSION tag=${CI_COMMIT_SHORT_SHA:-1.0.0} pull
+    - make version=$SOURCE_VERSION tag=${CI_COMMIT_SHORT_SHA:-1.0.0} new_version=$TARGET_VERSION new_tag=${CI_COMMIT_SHORT_SHA:-1.0.0} tag
+    - make version=$TARGET_VERSION tag=${CI_COMMIT_SHORT_SHA:-1.0.0} push
+    - |
+      if [[ "$CI_COMMIT_BRANCH" == "$DEPLOY_DEV_BRANCH" || "$CI_COMMIT_BRANCH" == presale/* ]]; then
+        make version=$SOURCE_VERSION tag=${CI_COMMIT_SHORT_SHA:-1.0.0} new_version=$PLATFORM_VERSION new_tag=${CI_COMMIT_SHORT_SHA:-1.0.0} tag
+        make version=$PLATFORM_VERSION tag=${CI_COMMIT_SHORT_SHA:-1.0.0} push
+      fi
+  after_script:
+    - docker-compose down -v
+
+deploy:
+  stage: deploy
+  extends:
+    - .k8s-deploy
+  variables:
+    COMMAND: "helm-upgrade"
+  needs: ["push"]
+
+.k8s-deploy:
+  image: $REPOSITORY_PROXY_URL/docker-proxy/alpine/k8s:1.31.13
+  tags:
+    - kubernetes
+  script:
+    - apk add --no-cache make
+    - kubectl config set-cluster k8s --insecure-skip-tls-verify=true --server=$K8S_API_ENDPOINT
+    - kubectl config set-credentials gitlab-ci --token=$K8S_CI_TOKEN
+    - kubectl config set-context gitlab-ci --cluster=k8s --user=gitlab-ci
+    - kubectl config use-context gitlab-ci
+    - make $COMMAND
+  after_script:
+    - |
+      kubectl -n "$NAMESPACE" get pods -l "app.kubernetes.io/instance=$CI_PROJECT_NAME" -o jsonpath='{.items[*].metadata.name}' | tr ' ' '\n' | while read -r POD_NAME; do
+        echo -e "\033[32m=================== Logs from Pod: $POD_NAME ===================\033[0m"
+        kubectl -n "$NAMESPACE" logs "$POD_NAME" --tail=30;
+      done
+
+.base:
+  interruptible: true
+  services:
+    - name: docker:24.0.5-dind
+      entrypoint: [ "env", "-u", "DOCKER_HOST" ]
+      command: [ "dockerd-entrypoint.sh" ]
+  image: docker:24.0.5
+  tags:
+    - kubernetes
+  before_script:
+    - while ! nc -z localhost 2375 ; do sleep 1 ; done
+    - docker --version
+    - apk add --no-cache docker-compose openssh-client make git
+    - echo $REGISTRY_PASSWORD | docker login -u $REGISTRY_USERNAME --password-stdin $REGISTRY_URL
+  after_script:
+    - docker-compose down -v
+
+.default-retry:
+  tags:
+    - kubernetes
+  retry:
+    max: 2  # This is confusing but this means "3 runs at max".
+    when:
+      - unknown_failure
+      - api_failure
+      - runner_system_failure
+      - job_execution_timeout
+      - stuck_or_timeout_failure
+      - script_failure

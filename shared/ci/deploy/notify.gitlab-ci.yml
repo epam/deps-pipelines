@@ -1,0 +1,32 @@
+deploy-success:
+  extends:
+    - .deploy-notification
+  script:
+    - ./vendors/deps-pipelines/shared/deploy_alert.sh Success
+  when: on_success
+
+deploy-failure:
+  extends:
+    - .deploy-notification
+  script:
+    - ./vendors/deps-pipelines/shared/deploy_alert.sh Failure
+  when: on_failure
+
+.deploy-notification:
+  stage: deploy:notification
+  image: $REPOSITORY_PROXY_URL/docker-proxy/alpine/k8s:1.31.13
+  tags:
+    - kubernetes
+  only:
+    variables:
+      - $CI_COMMIT_BRANCH == $DEPLOY_DEV_BRANCH
+      - $CI_COMMIT_BRANCH == $DEPLOY_RELEASE_BRANCH
+  retry:
+    max: 2  # This is confusing but this means "3 runs at max".
+    when:
+      - unknown_failure
+      - api_failure
+      - runner_system_failure
+      - job_execution_timeout
+      - stuck_or_timeout_failure
+  allow_failure: true

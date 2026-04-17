@@ -1,0 +1,18 @@
+deploy:
+  environment:
+    on_stop: rollback
+    name: $ENVIRONMENT
+    url: $ENVIRONMENT_URL
+
+rollback:
+  stage: rollback
+  extends:
+    - .k8s-deploy
+  variables:
+    COMMAND: 'helm-rollback'
+  needs: ["deploy"]
+  when: manual
+  retry: 0
+  environment:
+    name: $ENVIRONMENT
+    action: stop

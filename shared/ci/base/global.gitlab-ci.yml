@@ -1,0 +1,70 @@
+stages:
+  - linters
+  - build
+  - tests
+  - push
+  - deploy
+  - deploy:notification
+
+variables:
+  GIT_SUBMODULE_STRATEGY: recursive
+  DOCKER_DRIVER: overlay2
+  DOCKER_TLS_CERTDIR: ""
+  DOCKER_HOST: tcp://localhost:2375/
+
+
+  DEPLOY_DEV_BRANCH: develop
+  DEPLOY_STABLE_BRANCH: master
+  DEPLOY_RELEASE_BRANCH: /release-*/
+
+  K8S_DEV_NAMESPACE: deps-develop
+  K8S_QA_NAMESPACE: deps-qa
+  K8S_DEMO_NAMESPACE: deps-demo
+  K8S_DS_NAMESPACE: dev-ds-sandbox
+  K8S_INS_NAMESPACE: deps-insurance
+  K8S_PERF_NAMESPACE: testing
+  
+
+build:
+  stage: build
+  interruptible: true
+  extends:
+    - .base
+    - .default-retry
+  script:
+    - make version=ci tag=${CI_COMMIT_SHORT_SHA:-latest} pull || make version=ci tag=latest pull || true
+    - make version=ci tag=${CI_COMMIT_SHORT_SHA:-latest} hash=$(git rev-parse HEAD) build-prod
+    - make version=ci tag=${CI_COMMIT_SHORT_SHA:-latest} push
+    - make version=ci tag=latest push
+  except: []
+
+tag-release:
+  stage: build
+  extends:
+    - .base
+    - .default-retry
+  variables:
+    SOURCE_VERSION: "ci"
+  script:
+    - make version=ci tag=${CI_COMMIT_SHORT_SHA:-latest} pull || make version=ci tag=latest pull || true
+    - export LAST_TAG=$(git tag --sort=-v:refname | head -n 1)
+    - if [ -z "$LAST_TAG" ]; then export LAST_TAG="v0.0.1"; fi
+    - make version=$SOURCE_VERSION tag=${CI_COMMIT_SHORT_SHA:-1.0.0} new_image_prefix_release=${REPOSITORY_URL}/${PROJECT_NAME}-${RELEASE_DIR}/${LAST_TAG}/${PROJECT_NAME}- new_tag=${CI_COMMIT_SHORT_SHA:-1.0.0} tag-release
+    - make version=$SOURCE_VERSION new_image_prefix_release=${REPOSITORY_URL}/${PROJECT_NAME}-${RELEASE_DIR}/${LAST_TAG}/${PROJECT_NAME}- new_tag=${CI_COMMIT_SHORT_SHA:-1.0.0} tag-release-push 
+  rules:
+    - if: $CI_COMMIT_TAG
+  needs:
+    - build
+
+ci:
+  stage: tests
+  interruptible: true
+  extends:
+    - .base
+    - .default-retry
+  script:
+    - make version=ci tag=${CI_COMMIT_SHORT_SHA:-latest} pull
+    - make version=ci tag=${CI_COMMIT_SHORT_SHA:-latest} new_tag=latest new_image_prefix= tag
+    - make version=ci tag=${CI_COMMIT_SHORT_SHA:-latest} ci
+  coverage: '/TOTAL.+ ([0-9]{1,3}%)/'
+  needs: ["build"]

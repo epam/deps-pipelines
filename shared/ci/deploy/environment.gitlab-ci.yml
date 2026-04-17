@@ -1,0 +1,4 @@
+deploy:
+  environment:
+    name: $ENVIRONMENT
+    url: $ENVIRONMENT_URL

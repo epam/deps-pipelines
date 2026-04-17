@@ -1,0 +1,94 @@
+# DEV_DOCKER_IMAGE and NO_DEV_DOCKER_IMAGE must be set by user
+IMAGE_SHELL = bash
+
+REQUIREMENTS_FILEPATH = ./src/requirements.txt
+FREEZE_COMMAND = pip list --format=freeze > requirements.txt
+PYPROJECT_TOML_VOLUME_PASSING = -v '$(shell pwd)/src/pyproject.toml:/app/pyproject.toml'
+POETRY_LOCK_VOLUME_PASSING = -v '$(shell pwd)/src/poetry.lock:/app/poetry.lock'
+REQUIREMENTS_TXT_VOLUME_PASSING = -v '$(shell pwd)/src/requirements.txt:/app/requirements.txt'
+VENDORS_VOLUME_PASSING = -v '$(shell pwd)/vendors:/vendors'
+VOLUME_PASSING = $(PYPROJECT_TOML_VOLUME_PASSING) $(POETRY_LOCK_VOLUME_PASSING) \
+				 $(REQUIREMENTS_TXT_VOLUME_PASSING) $(VENDORS_VOLUME_PASSING )
+
+POETRY_TARGETS = poetry-add poetry-remove poetry-lock poetry-shell requirements-lock
+
+# Next 'if' let us to run commands like:
+# > make poetry-add somepkg anotherpkg@anotherpkg_version dacite@^1.0.1
+# Please do not use "=" sign or any flags in these commands.
+# In this case use: make poetry-shell; and install dependencies inside container
+# or change pyproject.toml manualy and then run: make poetry-lock
+# After any changes with dependencies run: make build
+#
+# if one of make's targets is one of POETRY_TARGETS
+ifneq (,$(findstring $(firstword $(MAKECMDGOALS)), $(POETRY_TARGETS)))
+  # first target is interpreting as a true target, others become arguments
+  POETRY_ARGS = $(wordlist 2,$(words $(MAKECMDGOALS)),$(MAKECMDGOALS))
+  # suppress interpreting rest arguments as targets by make
+  $(eval .PHONY: $(POETRY_ARGS))
+  $(eval $(POETRY_ARGS):;@:)
+endif
+
+
+.PHONY: poetry-add
+## Add python-package dependencies using poetry from container
+poetry-add:
+	$(call poetry_add, $(POETRY_ARGS))
+	@make requirements-lock
+
+.PHONY: poetry-remove
+## Remove python-package dependencies using poetry from container
+poetry-remove:
+	$(call poetry_remove, $(POETRY_ARGS))
+	@make requirements-lock
+
+.PHONY: poetry-lock
+## Lock python-package dependencies using poetry from container
+poetry-lock:
+	$(call poetry_lock)
+	@make requirements-lock
+
+.PHONY: poetry-shell
+## Run container to configure poetry dependencies
+poetry-shell:
+	$(call poetry_shell)
+	@make requirements-lock
+
+.PHONY: requirements-extract
+## Extract no-dev-image's state requirements to requirements.txt
+requirements-extract:
+	$(call requirements_extract)
+
+.PHONY: requirements-lock
+## Rebuild and extract requirements with no-dev-image
+requirements-lock: | build-no-dev requirements-extract
+
+
+define poetry_add
+	$(call shell_exec,poetry add $(1))
+endef
+
+define poetry_remove
+	$(call shell_exec,poetry remove $(1))
+endef
+
+define poetry_shell
+	$(call shell_exec,bash)
+endef
+
+define poetry_lock
+	$(call shell_exec,poetry lock)
+endef
+
+define requirements_extract
+	$(call shell_exec,$(FREEZE_COMMAND),$(if $(1),$(1),$(NO_DEV_DOCKER_IMAGE)))
+endef
+
+
+define shell_exec
+	$(call container_exec,$(1),$(2))
+endef
+
+
+define container_exec
+	docker run -ti $(VOLUME_PASSING) $(if $(2),$(2),$(DEV_DOCKER_IMAGE)) $(IMAGE_SHELL) -c "$(1)"
+endef

@@ -1,0 +1,5 @@
+include:
+  - local: shared/ci/base/base.gitlab-ci.yml
+  - local: shared/ci/base/global.gitlab-ci.yml
+  - local: shared/ci/base/tests.gitlab-ci.yml
+  # Everything except helmlint

@@ -1,0 +1,42 @@
+[tool.poetry]
+name = "deps-core"
+version = "2.0.0"
+description = "Core DEPS service with main project dependencies"
+authors = []
+
+[tool.poetry.dependencies]
+python = ">=3.11,<4.0"
+pydantic = "^2.7"
+pydantic-settings = "^2.4"
+importlib-metadata = "^3.1.0"
+python-dateutil = "^2.8.1"
+requests = "^2.28.1"
+Authlib = "^1.6.5"
+gunicorn = "^20.0.4"
+numpy = "1.*"
+datasource = { path = "./deps_core/datasource", develop = true, optional = true }
+deps-vault = { path = "./deps_core/extras/drivers/deps-vault", develop = true, optional = true }
+
+[tool.poetry.dev-dependencies]
+mypy = "^1"
+types-python-dateutil = "^2.9"
+types-requests = "^2.32"
+flake8 = "~3.8.4"
+isort = "~5.6.4"
+black = "~20.8b1"
+pytest = "~6.2.5"
+pytest-mock = "~3.6.1"
+requests-mock = "~1.9.3"
+pytest-factoryboy = "^2.1.0"
+click = "<8.1"
+
+[build-system]
+requires = ["poetry-core>=1.0.0"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.isort]
+profile = "black"
+
+[tool.poetry.extras]
+datasource = ["datasource"]
+deps-vault = ["deps-vault"]

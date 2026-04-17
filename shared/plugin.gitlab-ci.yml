@@ -1,0 +1,48 @@
+include:
+  - local: shared/ci/base/*.gitlab-ci.yml
+  - local: shared/ci/deploy/jobs.gitlab-ci.yml
+
+manual-deploy-dev-k3s-hu:
+  when: manual
+  only:
+    variables:
+      - $CI_COMMIT_BRANCH == "not-existed-branch"
+
+deploy-dev-k3s-hu:
+  when: manual
+  only:
+    variables:
+      - $CI_COMMIT_BRANCH == $DEPLOY_DEV_BRANCH
+
+deploy-qa-k3s-heavy:
+  when: manual
+  only:
+    variables:
+      - $CI_COMMIT_BRANCH == $DEPLOY_DEV_BRANCH
+
+deploy-demo-k3s-hu:
+  when: manual
+  only:
+    variables:
+      - $CI_COMMIT_BRANCH == $DEPLOY_DEV_BRANCH
+
+deploy-ds-heavy-k3s:
+  when: manual
+  only:
+    variables:
+      - $CI_COMMIT_BRANCH == $DEPLOY_DEV_BRANCH
+
+deploy-ins-heavy-k3s:
+  when: manual
+  only:
+    variables:
+      - $CI_COMMIT_BRANCH == $DEPLOY_DEV_BRANCH
+
+deploy-presale-heavy-k3s:
+  when: manual
+  only:
+    variables:
+      - $CI_COMMIT_BRANCH == $DEPLOY_DEV_BRANCH
+
+.deploy:
+  needs: ["ci"]
